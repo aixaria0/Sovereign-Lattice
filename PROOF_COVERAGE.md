@@ -4,34 +4,55 @@ Lean 4 is used to check selected abstract properties of the protocol model. Thes
 
 This document distinguishes a machine-checked theorem from its implementation correspondence. A green `lake build` confirms that the Lean project builds; it is not an end-to-end proof of the deployed consensus engine. Status below reflects the documented repository state and must be updated alongside code and test changes.
 
-## Verification Matrix
+## Source-pinned correspondence matrix
 
-| Property | Description | Lean 4 Proof | Rust Enforcement |
-| :--- | :--- | :--- | :--- |
-| **Quorum Intersection** | For `N = 3f+1`, two quorums of size `2f+1` intersect in at least `f+1` members; at most `f` are Byzantine under the model assumptions. | ✅ Abstract theorem | ⚠️ Runtime correspondence requires review |
-| **Single-View Safety** | No conflicting commits at the same sequence and view under the model's state invariants. | ✅ Abstract theorem | ⚠️ Partial implementation mapping; adversarial validation required |
-| **Cross-View Inheritance** | The abstract model preserves the selected prepared value across a valid view change. | ✅ Abstract theorem | ⚠️ Issue [#6](https://github.com/aixaria0/Sovereign-Lattice/issues/6) tracks canonical signed evidence and full implementation alignment |
-| **Multi-View Safety** | No conflicting commits across views, given the model assumptions and transition rules. | ✅ Abstract theorem | ❌ Not established for all Rust view-change/recovery paths |
-| **Protocol Liveness** | Progress under stated synchrony and failure assumptions. | ❌ Unverified | ❌ Timeout/liveness implementation and proof incomplete |
-| **WAL Recovery Safety** | Crash/restart replay preserves protocol invariants and durable state. | ❌ Unverified | ⚠️ Hardening proposed in open PR #5; not a complete proof or snapshot guarantee |
+Reviewed implementation: [3dc8eaf](https://github.com/aixaria0/Sovereign-Lattice/tree/3dc8eaf292ba8708b86f310006a8c692f71cef5e).
+The default Lake target builds GodelLobBFT. The following is a manual
+source correspondence audit, not a refinement proof.
 
-## Theorem Highlights
+| Lean theorem | Rust correspondence candidate | Unproved boundary |
+| --- | --- | --- |
+| quorum_intersection_size | new_with_wal_path: topology and quorum_size | Valid fixed membership; mathematical sets versus runtime signer maps |
+| honest_quorum_intersection | handle_message authentication; certificate verify | At most f Byzantine identities, authenticated distinct signers, key setup |
+| honest_prepare_unique | handle_message PrePrepare/Prepare, conflicting proposal refusal | Local receiver checks do not prove honest signer behavior across all histories |
+| honest_commit_implies_prepare | handle_message Commit, matching verified PreparedCertificate; recovery path | A receiver's prepared certificate is not itself a proof of every honest committer's abstract prepared state |
+| actual_no_equivocation_across_views | ViewChange, highest_view_change_slot, select_highest_prepared_certificate, NewViewCertificate::verify | Preservation of sequence-level locks and canonical signed source-view evidence (#6) |
+| Multi_View_Safety | Same-view checks, view change and WAL reconstruction together | Complete refinement across transitions, restart and pruning not established |
 
-### 1. Quorum Intersection (`quorum_intersection`)
-Located in the `SovereignLattice` namespace, this theorem proves that for any network of size `N = 3f + 1`, any two subsets of size `2f + 1` will mathematically intersect by at least `f + 1` nodes. By extension, this guarantees at least one completely honest node exists in the intersection.
-* **Status:** Fully machine-checked. No `sorry` axioms.
+The Lean model's HonestState includes rule_commit_implies_prepare,
+rule_lock_enforcement and rule_lock_consistency as fields. The latter two
+require one sequence-level locked digest consistent with all prepared
+views. The cross-view theorem uses these fields and h_network_valid;
+it does not derive them from a concrete view-change transition system.
+These are explicit model premises, not necessarily Lean global axioms.
+The same-view arm of Multi_View_Safety uses honest prepare uniqueness.
+No separate PBFT_Safety or cross_view_inheritance theorem is claimed for
+this revision.
 
-### 2. PBFT Safety (`PBFT_Safety`)
-Proves that if a quorum commits digest `d1` and a quorum commits digest `d2` for the same sequence and view, `d1` must equal `d2`. It relies heavily on the immutability of honest nodes' preparation phases.
-* **Status:** Fully machine-checked. 
+The runtime keys prepared and committed certificates by (view, seq);
+this does not establish the sequence-level lock premise. Existing tests
+cover conflicting preprepare, orphan prepare, view-change certificate
+selection, authenticated WAL replay, rollback on append failure and
+recovery. These are bounded regression witnesses, not universal proofs.
+Issue [#6](https://github.com/aixaria0/Sovereign-Lattice/issues/6) remains
+open for the canonical view-change specification. Liveness and WAL
+recovery safety are not proved by these six theorems.
 
-### 3. Multi-View Safety (`Multi_View_Safety`)
-The hardest invariant in BFT systems. It proves that if a digest `d1` is committed in view `v1`, no other digest `d2` can be committed at the same sequence in any future view `v2`. It inductively relies on `cross_view_inheritance`.
-* **Status:** Proven in Lean 4. The strict integration of this specific theorem into the Rust `handle_message` router is currently heavily enforced via the `selected_prepared_certificate` bindings.
+## Axiom audit
+
+CI builds the default library and then runs
+AxiomAudit.lean with Lean's own #print axioms command for the six named
+theorems. check_axioms.py rejects missing, duplicated or unexpected
+reports and dependencies outside the allowlist propext, Classical.choice,
+Quot.sound. This is a foundational-axiom allowlist, not a claim that the
+theorems use zero axioms. The precise observed dependencies will be in
+the hosted job log. The parser self-test uses synthetic fixtures.
+QuorumIntersection.lean is not a default Lake target and is not included
+in this audit. No local Lean execution was available during this update.
 
 ## A Note on "Provably Infallible"
 
-We aim for absolute transparency. Sovereign Lattice formally verifies **PBFT safety properties under standard Byzantine assumptions**. The proofs currently focus on the state machine transition logic. 
+We aim for absolute transparency. Sovereign Lattice formally verifies **PBFT safety properties under standard Byzantine assumptions**. The proofs currently focus on abstract state properties, not transition preservation in Rust.
 Components interacting with the OS layer (TCP Tokio transport, Disk I/O for WAL, and BLS cryptography primitives) are assumed to be secure and behave as specified by their respective crates.
 
 
