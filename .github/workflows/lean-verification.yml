@@ -36,3 +36,11 @@ jobs:
         run: |
           cd formal_verification
           lake build
+
+      - name: Audit theorem axiom dependencies
+        run: |
+          set -o pipefail
+          cd formal_verification
+          python3 check_axioms.py --self-test
+          lake env lean AxiomAudit.lean | tee axiom-audit.log
+          python3 check_axioms.py axiom-audit.log
