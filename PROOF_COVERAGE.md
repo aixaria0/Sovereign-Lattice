@@ -1,36 +1,23 @@
 # Formal Verification Coverage (Lean 4)
 
-Sovereign Lattice bridges the gap between theoretical consensus safety and production engineering. The core safety invariants of our protocol are mathematically verified using the **Lean 4** theorem prover. 
+The formal layer specifies a finite, abstract PBFT-style model. The checked propositions depend on the hypotheses and definitions in [GodelLobBFT.lean](formal_verification/GodelLobBFT.lean). They are not a proof that the Rust implementation refines this model.
 
-This document maps the theoretical properties to their Lean 4 proofs and current Rust implementation status.
+The repository's [Lake configuration](formal_verification/lakefile.lean) names `GodelLobBFT` as its default target. To reproduce the formal build, use the [pinned Lean toolchain](formal_verification/lean-toolchain), the checked-in dependency manifest, and `lake build` from `formal_verification/`. The separate `QuorumIntersection.lean` file is not a default-target build claim.
 
-## Verification Matrix
+## Verification matrix
 
-| Property | Description | Lean 4 Proof | Rust Enforcement |
-| :--- | :--- | :--- | :--- |
-| **Quorum Intersection** | Any two quorums of size `2f+1` intersect by at least one honest node. | ✅ `quorum_intersection` | ✅ Strict `2f+1` checks |
-| **Single-View Safety** | Two different digests cannot be committed at the same sequence in the same view. | ✅ `PBFT_Safety` | ✅ `verify()` bounds |
-| **Cross-View Inheritance** | A valid `NewView` transitions safely, inheriting the highest prepared certificate. | ✅ `cross_view_inheritance`| ✅ `NewViewCertificate` logic |
-| **Multi-View Safety** | No conflicting commits can occur across view changes. | ✅ `Multi_View_Safety` | ⏳ View-Change integration |
-| **Protocol Liveness** | The network eventually commits a block if the primary is honest. | ❌ Unverified | ⏳ Timeout engine pending |
-| **WAL Recovery Safety** | A crashed node recovers precisely to its pre-crash state without violating invariants. | ❌ Unverified | ✅ Implemented, unproven |
+| Property | Formal declaration or boundary | Rust implementation evidence (not formal refinement) |
+| --- | --- | --- |
+| Quorum intersection | `quorum_intersection_size` establishes intersection size at least `f+1` for `N = 3f+1` and quorums of size at least `2f+1`. | Distinct signer maps and configured quorum-size checks in the certificate verifier. |
+| Honest intersection | `honest_quorum_intersection` adds the assumption that at most `f` members are Byzantine, yielding a non-Byzantine witness. | Cryptographic certificate checks and configured membership; deployment assumptions still matter. |
+| Honest preparation uniqueness | `honest_prepare_unique` uses the honest state's single preparation value for a view/sequence. `honest_commit_implies_prepare` uses the corresponding state rule. | Prepare and commit handling in [pbft.rs](rust_engine/src/pbft.rs). |
+| Cross-view non-equivocation | `actual_no_equivocation_across_views` derives agreement of a committed and a prepared digest under honest-state consistency and network-validity assumptions. | `NewViewCertificate` validation and selected prepared-certificate handling. Their refinement to the model is not proved. |
+| Commit safety | `Multi_View_Safety` proves equality of two committed digests at the same sequence in ordered views, given the modeled network, quorum, Byzantine bound and honest-state rules. | Runtime certificate and equivocation checks are exercised separately; universal multi-view behavior is not established by this abstract theorem. |
+| Protocol liveness | No liveness theorem in the default target. | Timeout/view-change code exists; eventual progress needs separate evidence. |
+| WAL/crash safety | No WAL or crash-consistency theorem in the default target. | [WAL code](rust_engine/src/wal.rs) and Rust recovery tests are separate implementation evidence. |
 
-## Theorem Highlights
+## Assumptions and limits
 
-### 1. Quorum Intersection (`quorum_intersection`)
-Located in the `SovereignLattice` namespace, this theorem proves that for any network of size `N = 3f + 1`, any two subsets of size `2f + 1` will mathematically intersect by at least `f + 1` nodes. By extension, this guarantees at least one completely honest node exists in the intersection.
-* **Status:** Fully machine-checked. No `sorry` axioms.
+The abstract `HonestState` includes rules requiring commits to imply preparation, preparations to enforce a per-sequence lock, and locks to be consistent with prepared digests. Cross-view safety assumes valid states for non-Byzantine nodes. Those premises must not be confused with a mechanized proof of the network router, certificate selection, BLS primitives, or persistent recovery.
 
-### 2. PBFT Safety (`PBFT_Safety`)
-Proves that if a quorum commits digest `d1` and a quorum commits digest `d2` for the same sequence and view, `d1` must equal `d2`. It relies heavily on the immutability of honest nodes' preparation phases.
-* **Status:** Fully machine-checked. 
-
-### 3. Multi-View Safety (`Multi_View_Safety`)
-The hardest invariant in BFT systems. It proves that if a digest `d1` is committed in view `v1`, no other digest `d2` can be committed at the same sequence in any future view `v2`. It inductively relies on `cross_view_inheritance`.
-* **Status:** Proven in Lean 4. The strict integration of this specific theorem into the Rust `handle_message` router is currently heavily enforced via the `selected_prepared_certificate` bindings.
-
-## A Note on "Provably Infallible"
-
-We aim for absolute transparency. Sovereign Lattice formally verifies **PBFT safety properties under standard Byzantine assumptions**. The proofs currently focus on the state machine transition logic. 
-Components interacting with the OS layer (TCP Tokio transport, Disk I/O for WAL, and BLS cryptography primitives) are assumed to be secure and behave as specified by their respective crates.
-
+Exact formal and Rust run status is available in the [workflow history](https://github.com/aixaria0/Sovereign-Lattice/actions?query=branch%3Amain). A passing formal build establishes the propositions in the target under their stated definitions and assumptions; it does not establish liveness, arbitrary-input safety, production readiness, or hardware/OS security.

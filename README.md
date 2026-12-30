@@ -1,17 +1,14 @@
 # 💠 Sovereign Lattice
 
-[![Rust Build](https://img.shields.io/badge/Build-Passing-brightgreen.svg)](#)
-[![Lean 4 Verified](https://img.shields.io/badge/Formal_Verification-Lean_4-blue.svg)](#)
-[![Rust](https://img.shields.io/badge/Rust-1.70+-orange.svg)](#)
+[![Rust CI](https://github.com/aixaria0/Sovereign-Lattice/actions/workflows/rust.yml/badge.svg?branch=main)](https://github.com/aixaria0/Sovereign-Lattice/actions/workflows/rust.yml)
+[![Lean 4 CI](https://github.com/aixaria0/Sovereign-Lattice/actions/workflows/lean-verification.yml/badge.svg?branch=main)](https://github.com/aixaria0/Sovereign-Lattice/actions/workflows/lean-verification.yml)
+[![Cluster smoke CI](https://github.com/aixaria0/Sovereign-Lattice/actions/workflows/smoke_test.yml/badge.svg?branch=main)](https://github.com/aixaria0/Sovereign-Lattice/actions/workflows/smoke_test.yml)
 
 **[Consensus Observatory](https://aixaria0.github.io/Sovereign-Lattice/)** — interactive PBFT, quorum, view-change, and safety visualization.
 
-**Sovereign Lattice** is a high-performance, Byzantine Fault Tolerant (PBFT) consensus engine built in Rust. Designed for deterministic state transitions, it enforces cryptographic integrity via BLS12-381 threshold signatures with selected protocol invariants modeled and checked in Lean 4 alongside Rust implementation tests.
+**Sovereign Lattice** is a research-oriented, PBFT-style consensus engine implemented in Rust. It combines BLS12-381 signature verification and threshold certificates, an asynchronous transport, write-ahead logging, and selected consensus safety properties modeled in Lean 4.
 
-The repository combines explicit protocol invariants, Rust implementation tests, cryptographic checks, asynchronous networking, and state-machine replication.
-
-https://aixaria0.github.io/Sovereign-Lattice/
-
+The formal model and the Rust implementation have distinct evidence surfaces. The browser observatory visualizes protocol concepts; it is not a live consensus network or a performance benchmark.
 
 ## Research console labs
 
@@ -25,48 +22,59 @@ Source: [`labs/`](labs/).
 
 ## 🏗 Core Architecture
 
-* **Formally Verified Consensus:** Core PBFT state transitions and quorum rules ($N = 3f + 1$) are formally verified using Lean 4.
-* **Cryptographic Engine:** Implements `bls12-381` for constant-time pairing checks, signature aggregation, and malicious forgery rejection.
-* **Asynchronous Transport:** Asynchronous, non-blocking TCP P2P networking powered by `tokio`.
-* **Zero-Panic Parsing:** Network payloads are strictly bound to a 101-byte fixed-size binary parser, eliminating memory exhaustion vectors and deserialization panics.
-* **Crash-Fault Resilience:** Integrated Write-Ahead Log (WAL) ensures atomic state recovery during unexpected node failures.
+* **Formal model:** quorum arithmetic and commit non-equivocation are proved under explicit finite-network and honest-state assumptions in [GodelLobBFT.lean](formal_verification/GodelLobBFT.lean). These results do not prove a refinement from the Rust engine to the model.
+* **Cryptographic engine:** BLS12-381 verification and threshold certificates are implemented using the `bls12_381` crate.
+* **Asynchronous transport:** Tokio TCP transport checks framed packet lengths (8 KiB maximum) and bounds admitted concurrent connections (128).
+* **Parsing:** the PBFT message decoder checks a 101-byte minimum, phase tags and compressed signature encoding. View-change payloads have a separate decoder. These checks are not a proof of panic freedom or denial-of-service resistance.
+* **Recovery:** the write-ahead log synchronizes appended records, rejects torn trailing records during replay, and is exercised by Rust recovery tests. Full crash-consistency guarantees are not formally established.
 
-## ⚙️ Protocol Flow (PBFT)
-1. **Pre-Prepare:** Leader broadcasts a cryptographically bound proposal.
-2. **Prepare:** Replicas validate the BLS signature and broadcast a state vote.
-3. **Commit:** Replicas wait for $2f + 1$ quorum to generate a `PreparedCertificate` and lock the state.
-4. **View-Change (Strict):** Timeouts trigger a view replacement backed by a cryptographically proven `NewViewCertificate`.
+## ⚙️ Protocol Flow (PBFT-style)
+1. **Pre-Prepare:** the leader distributes a proposal.
+2. **Prepare:** distinct signed votes can form a verified `PreparedCertificate`.
+3. **Commit:** a matching verified prepared certificate is required; sufficient commit votes form a separate verified `CommitCertificate`.
+4. **View change:** the runtime checks view-change votes, a `NewViewCertificate`, and the selected prepared certificate. The formal model assumes honest lock consistency; it does not derive this invariant from runtime certificate handling.
 
 ## 🚀 Getting Started
 
 ### Prerequisites
-* **Rust:** `1.70.0` or higher (Cargo package manager).
-* **Lean 4:** Required only if you intend to run the formal verification proofs locally.
+* A current stable Rust/Cargo toolchain (the crate uses edition 2021 and a version-4 lockfile; a minimum supported Rust version is not established).
+* Lean 4 via elan is required only for the formal verification plane; use the [pinned toolchain](formal_verification/lean-toolchain).
 
-### Build & Run
-Clone the repository and build the engine:
-
-```bash
-git clone [https://github.com/aixaria0/SOVEREIGN_LATTICE.git](https://github.com/aixaria0/SOVEREIGN_LATTICE.git)
-cd SOVEREIGN_LATTICE/rust_engine
-
-# Run the standard build
-cargo build --release
-
-# Run internal adversarial tests (Ghost Certificate Attack, Malicious Forgery, etc.)
-cargo test
-```
-
-### Running a Node
+### Build & test
+Use a fresh checkout for local experiments:
 
 ```bash
-The engine automatically boots the TCP transport daemon and awaits consensus messages.
-cargo run --release
+git clone https://github.com/aixaria0/Sovereign-Lattice.git
+cd Sovereign-Lattice/rust_engine
+
+cargo build --locked --release --bin sovereign_lattice --bin injector
+cargo test --locked
 ```
+
+### Run the local cluster smoke exercise
+
+The repository includes a four-node loopback exercise. In a disposable checkout, with ports 8000–8003 available, run:
+
+```bash
+bash scripts/smoke_test.sh
+```
+
+It builds both binaries, launches nodes on loopback with threshold 3, attempts to inject a proposal, and collects logs. Its success banner checks process startup, not a separately asserted commit quorum: inspect the logs and Rust integration tests for the actual consensus observations. The default node configuration expects all three other nodes' DKG shares; running a lone default node will not complete the bootstrap. The two binaries are explicit, so use `--bin sovereign_lattice` when launching a node as part of a configured test cluster.
+
+### Check the formal model
+
+From the repository root:
+
+```bash
+cd formal_verification
+lake build
+```
+
+The pinned Lake default target is `GodelLobBFT`. See [formal coverage](PROOF_COVERAGE.md), [protocol specification](SPEC.md), [threat model](THREAT_MODEL.md), and the [main-branch workflow history](https://github.com/aixaria0/Sovereign-Lattice/actions?query=branch%3Amain) for the relevant scope and exact-run evidence.
 
 ## 🛡️ Security & Formal Verification
-The unique proposition of Sovereign Lattice is its rigorous approach to safety. The system does not rely solely on unit tests; its core logic is subjected to Lean 4 formal verification.
-Any incoming network payload that violates the established topology, cryptographic bounds, or state sequence is deterministically dropped before it can mutate the state machine.
+
+Lean checks the stated abstract propositions, while Rust tests exercise concrete protocol, cryptographic and recovery behavior. Neither establishes that every possible network input is harmless. Liveness, unbounded resource safety, transport and cryptographic assumptions, full crash safety, implementation refinement, and a production deployment are outside the demonstrated guarantees.
 
 Aixaria, Aria Fani
 
